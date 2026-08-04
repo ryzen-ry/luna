@@ -1,0 +1,363 @@
+<!DOCTYPE html>
+<html lang="es" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Luna - Convertidor de fotos a videos</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <style>
+        body {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            min-height: 100vh;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            padding: 20px;
+        }
+        .app-card {
+            background: white;
+            border-radius: 20px;
+            box-shadow: 0 20px 60px rgba(0,0,0,0.3);
+            padding: 40px;
+            max-width: 900px;
+            margin: 0 auto;
+        }
+        .header i {
+            font-size: 44px;
+            color: #667eea;
+        }
+        .header h1 {
+            font-size: 2rem;
+            font-weight: 700;
+            color: #333;
+        }
+        .header p {
+            color: #777;
+        }
+        .drop-zone {
+            border: 2px dashed #667eea;
+            border-radius: 15px;
+            padding: 35px;
+            text-align: center;
+            color: #667eea;
+            cursor: pointer;
+            background: #f8f9ff;
+            transition: all 0.2s;
+        }
+        .drop-zone:hover, .drop-zone.dragover {
+            background: #eef1ff;
+            border-color: #764ba2;
+        }
+        .drop-zone i {
+            font-size: 45px;
+        }
+        .thumb {
+            width: 70px;
+            height: 70px;
+            object-fit: cover;
+            border-radius: 10px;
+        }
+        .badge-count {
+            position: absolute;
+            top: -8px;
+            right: -8px;
+        }
+        label.form-label { font-weight: 600; color: #444; }
+        .form-control, .form-select { border-radius: 10px; padding: 10px 14px; }
+        .btn-generate {
+            background: linear-gradient(135deg, #667eea 0%, #764ba2 100%);
+            border: none;
+            border-radius: 10px;
+            font-weight: 600;
+            font-size: 1.1rem;
+            color: white;
+            width: 100%;
+            padding: 13px;
+            transition: transform 0.2s;
+        }
+        .btn-generate:hover:not(:disabled) {
+            transform: translateY(-2px);
+            color: white;
+        }
+        .btn-generate:disabled { opacity: 0.6; cursor: not-allowed; }
+        .btn-logout {
+            border-radius: 10px;
+        }
+        .progress { border-radius: 10px; height: 24px; }
+        .hidden { display: none; }
+        #videoResult { max-width: 100%; border-radius: 12px; box-shadow: 0 10px 30px rgba(0,0,0,0.2); }
+        .section-title { font-size: 1.15rem; font-weight: 700; color: #667eea; margin-bottom: 15px; }
+    </style>
+</head>
+<body>
+    <div class="app-card">
+        <div class="d-flex justify-content-between align-items-center header mb-4">
+            <div class="d-flex align-items-center gap-3">
+                <i class="fas fa-moon"></i>
+                <div>
+                    <h1 class="mb-0">Luna</h1>
+                    <p class="mb-0">Convierte tus fotos en videos con efectos Ken Burns</p>
+                </div>
+            </div>
+            <form th:action="@{/logout}" method="post" class="m-0">
+                <button type="submit" class="btn btn-outline-danger btn-logout">
+                    <i class="fas fa-sign-out-alt me-1"></i>Salir
+                </button>
+            </form>
+        </div>
+
+        <div id="alertContainer"></div>
+
+        <form id="videoForm" enctype="multipart/form-data">
+            <!-- Fotos -->
+            <div class="mb-4">
+                <div class="section-title"><i class="fas fa-images me-2"></i>1. Selecciona tus fotos</div>
+                <div class="drop-zone" id="dropZone">
+                    <i class="fas fa-cloud-upload-alt mb-2"></i>
+                    <p class="mb-1"><strong>Arrastra tus fotos aquí</strong> o haz clic para seleccionarlas</p>
+                    <small>Formatos: JPG, PNG, BMP</small>
+                    <input type="file" id="images" name="images" accept="image/*" multiple class="d-none">
+                </div>
+                <div id="preview" class="d-flex flex-wrap gap-2 mt-3"></div>
+            </div>
+
+            <!-- Configuración -->
+            <div class="mb-4">
+                <div class="section-title"><i class="fas fa-sliders-h me-2"></i>2. Configura el video</div>
+                <div class="row g-3">
+                    <div class="col-md-4">
+                        <label class="form-label">Duración por foto (s)</label>
+                        <input type="number" class="form-control" name="durationPerPhoto" value="3" min="1" max="60" step="1">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">FPS</label>
+                        <select class="form-select" name="fps">
+                            <option value="24">24</option>
+                            <option value="30" selected>30</option>
+                            <option value="60">60</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Resolución</label>
+                        <select class="form-select" name="resolution">
+                            <option value="1280x720">720p (1280x720)</option>
+                            <option value="1920x1080" selected>1080p (1920x1080)</option>
+                            <option value="2560x1440">2K (2560x1440)</option>
+                            <option value="3840x2160">4K (3840x2160)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Movimiento</label>
+                        <select class="form-select" name="movementType">
+                            <option value="ZOOM_IN" selected>Zoom In</option>
+                            <option value="ZOOM_OUT">Zoom Out</option>
+                            <option value="PAN_LEFT">Pan Izquierda</option>
+                            <option value="PAN_RIGHT">Pan Derecha</option>
+                            <option value="PAN_UP">Pan Arriba</option>
+                            <option value="PAN_DOWN">Pan Abajo</option>
+                            <option value="RANDOM">Aleatorio (IA)</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Velocidad de movimiento</label>
+                        <input type="number" class="form-control" name="movementSpeed" value="1.0" min="0.1" max="10" step="0.1">
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Transición</label>
+                        <select class="form-select" name="transitionType">
+                            <option value="FADE" selected>Fundido (Fade)</option>
+                            <option value="SLIDE_LEFT">Deslizar Izq.</option>
+                            <option value="SLIDE_RIGHT">Deslizar Der.</option>
+                            <option value="SLIDE_UP">Deslizar Arriba</option>
+                            <option value="SLIDE_DOWN">Deslizar Abajo</option>
+                            <option value="NONE">Ninguna</option>
+                        </select>
+                    </div>
+                    <div class="col-md-4">
+                        <label class="form-label">Duración transición (s)</label>
+                        <input type="number" class="form-control" name="transitionDuration" value="1.0" min="0.5" max="3" step="0.5">
+                    </div>
+                </div>
+            </div>
+
+            <!-- Instrucciones con IA -->
+            <div class="mb-4">
+                <div class="section-title"><i class="fas fa-robot me-2"></i>2.5. Instrucciones (IA)</div>
+                <textarea class="form-control" id="instructions" name="instructions" rows="3"
+                    placeholder="Escribe cómo quieres el video. Ejemplos:&#10;• une la imagen 2 con la imagen 3&#10;• la foto 3 dura 5 segundos&#10;• haz zoom en la imagen 2, paneo a la derecha en la foto 4&#10;• sin transiciones entre todas&#10;• fundido entre la imagen 1 y la 2"></textarea>
+                <small class="text-muted">Opcional. La app interpreta tus frases y adapta la generación (fusiones, duraciones, movimientos y transiciones).</small>
+            </div>
+
+            <button type="submit" class="btn btn-generate" id="generateBtn">
+                <i class="fas fa-film me-2"></i>Generar Video
+            </button>
+        </form>
+
+        <!-- Progreso -->
+        <div id="progressSection" class="mt-4 hidden">
+            <div class="section-title"><i class="fas fa-spinner fa-spin me-2"></i>3. Generando video...</div>
+            <div class="progress mb-2">
+                <div class="progress-bar progress-bar-striped progress-bar-animated" id="progressBar"
+                     role="progressbar" style="width:0%"></div>
+            </div>
+            <p class="text-center mb-0 text-muted" id="progressStatus">Preparando...</p>
+        </div>
+
+        <!-- Resultado -->
+        <div id="resultSection" class="mt-4 hidden">
+            <div class="section-title"><i class="fas fa-check-circle me-2"></i>3. ¡Video listo!</div>
+            <video id="videoResult" controls></video>
+            <div class="d-flex gap-2 mt-3">
+                <a id="downloadLink" class="btn btn-success btn-lg flex-grow-1">
+                    <i class="fas fa-download me-2"></i>Descargar Video
+                </a>
+                <button id="cleanupBtn" class="btn btn-outline-secondary">
+                    <i class="fas fa-trash-alt me-1"></i>Limpiar
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('images');
+        const preview = document.getElementById('preview');
+        const form = document.getElementById('videoForm');
+        const generateBtn = document.getElementById('generateBtn');
+
+        let selectedFiles = [];
+
+        function showAlert(type, message) {
+            const container = document.getElementById('alertContainer');
+            container.innerHTML = `<div class="alert alert-${type} alert-dismissible fade show" role="alert">
+                ${message}
+                <button type="button" class="btn-close" data-bs-dismiss="alert"></button>
+            </div>`;
+        }
+
+        function handleFiles(files) {
+            for (const file of files) {
+                if (!file.type.startsWith('image/')) continue;
+                selectedFiles.push(file);
+            }
+            actualizarPreview();
+        }
+
+        function actualizarPreview() {
+            preview.innerHTML = '';
+            selectedFiles.forEach((file, index) => {
+                const wrap = document.createElement('div');
+                wrap.className = 'position-relative';
+                wrap.innerHTML = `
+                    <img class="thumb" src="${URL.createObjectURL(file)}" alt="foto ${index+1}">
+                    <span class="badge bg-primary badge-count">${index+1}</span>`;
+                wrap.style.cursor = 'pointer';
+                wrap.title = 'Eliminar';
+                wrap.onclick = function() {
+                    selectedFiles.splice(index, 1);
+                    actualizarPreview();
+                };
+                preview.appendChild(wrap);
+            });
+            if (selectedFiles.length === 0) {
+                preview.innerHTML = '<small class="text-muted">No hay imágenes seleccionadas.</small>';
+            }
+        }
+
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('dragover');
+        });
+        dropZone.addEventListener('dragleave', () => dropZone.classList.remove('dragover'));
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            handleFiles(e.dataTransfer.files);
+        });
+        fileInput.addEventListener('change', () => handleFiles(fileInput.files));
+        fileInput.value = '';
+
+        form.addEventListener('submit', async (e) => {
+            e.preventDefault();
+            if (selectedFiles.length === 0) {
+                showAlert('warning', 'Debes seleccionar al menos una imagen.');
+                return;
+            }
+
+            const data = new FormData();
+            selectedFiles.forEach(f => data.append('images', f));
+            data.append('durationPerPhoto', form.querySelector('[name=durationPerPhoto]').value);
+            data.append('fps', form.querySelector('[name=fps]').value);
+            data.append('resolution', form.querySelector('[name=resolution]').value);
+            data.append('movementType', form.querySelector('[name=movementType]').value);
+            data.append('movementSpeed', form.querySelector('[name=movementSpeed]').value);
+            data.append('transitionType', form.querySelector('[name=transitionType]').value);
+            data.append('transitionDuration', form.querySelector('[name=transitionDuration]').value);
+            data.append('instructions', document.getElementById('instructions').value);
+
+            generateBtn.disabled = true;
+            generateBtn.innerHTML = '<i class="fas fa-spinner fa-spin me-2"></i>Generando...';
+            document.getElementById('progressSection').classList.remove('hidden');
+            document.getElementById('progressSection').scrollIntoView({ behavior: 'smooth' });
+
+            try {
+                const res = await fetch('/api/generate', { method: 'POST', body: data });
+                const json = await res.json();
+                if (!json.success) {
+                    throw new Error(json.error || 'Error al generar');
+                }
+                pollProgress();
+            } catch (err) {
+                showAlert('danger', 'Error: ' + err.message);
+                generateBtn.disabled = false;
+                generateBtn.innerHTML = '<i class="fas fa-film me-2"></i>Generar Video';
+                document.getElementById('progressSection').classList.add('hidden');
+            }
+        });
+
+        function pollProgress() {
+            fetch('/api/progress')
+                .then(r => r.json())
+                .then(data => {
+                    const bar = document.getElementById('progressBar');
+                    const status = document.getElementById('progressStatus');
+                    bar.style.width = data.progress + '%';
+                    status.textContent = data.status + ' (' + data.progress + '%)';
+
+                    if (data.completed) {
+                        finishSuccess(data.videoFilename);
+                    } else if (data.failed) {
+                        finishError(data.error);
+                    } else {
+                        setTimeout(pollProgress, 1500);
+                    }
+                })
+                .catch(() => setTimeout(pollProgress, 2000));
+        }
+
+        function finishSuccess(filename) {
+            generateBtn.disabled = false;
+            generateBtn.innerHTML = '<i class="fas fa-film me-2"></i>Generar Video';
+            document.getElementById('progressSection').classList.remove('hidden');
+            document.getElementById('resultSection').classList.remove('hidden');
+            document.getElementById('downloadLink').href = '/api/download/' + filename;
+            document.getElementById('videoResult').src = '/api/download/' + filename;
+            document.getElementById('resultSection').scrollIntoView({ behavior: 'smooth' });
+        }
+
+        function finishError(message) {
+            generateBtn.disabled = false;
+            generateBtn.innerHTML = '<i class="fas fa-film me-2"></i>Generar Video';
+            document.getElementById('progressSection').classList.add('hidden');
+            showAlert('danger', 'Error al generar el video: ' + message);
+        }
+
+        document.getElementById('cleanupBtn').addEventListener('click', async () => {
+            await fetch('/api/cleanup', { method: 'POST' });
+            document.getElementById('resultSection').classList.add('hidden');
+            document.getElementById('progressSection').classList.add('hidden');
+            document.getElementById('videoResult').removeAttribute('src');
+        });
+    </script>
+</body>
+</html>
