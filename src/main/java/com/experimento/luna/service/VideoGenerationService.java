@@ -522,8 +522,12 @@ public class VideoGenerationService {
         mData.put(5, -cropY * scaleY);
         Mat affine = new Mat(2, 3, org.bytedeco.opencv.global.opencv_core.CV_64FC1, mData);
 
+        // Usamos la sobrecarga básica warpAffine(Mat, Mat, Mat, Size) que existe en todas las
+        // versiones de OpenCV/JavaCV (incluso con Resolver/Caching de dependencias distintas en
+        // distintos entornos de build). Por defecto usa INTER_LINEAR + BORDER_CONSTANT, lo que
+        // resulta en una interpolación de alta calidad para el efecto Ken Burns.
         Mat output = new Mat();
-        warpAffine(source, output, affine, new Size(outWidth, outHeight), INTER_CUBIC, BORDER_CONSTANT);
+        warpAffine(source, output, affine, new Size(outWidth, outHeight));
 
         affine.release();
         return output;
