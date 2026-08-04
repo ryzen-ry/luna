@@ -6,6 +6,4 @@ dockerfilePath = "Dockerfile"
 healthcheckPath = "/login"
 healthcheckTimeout = 300
 restartPolicyType = "ON_FAILURE"
-
-[deploy.startCommand]
-cmd = "sh -c 'java $JAVA_OPTS -Dserver.port=${PORT:-8080} -jar app.jar'"
+startCommand = "sh -c 'java $JAVA_OPTS -Dserver.port=${PORT:-8080} -jar app.jar'"
