@@ -1,0 +1,802 @@
+<!DOCTYPE html>
+<html lang="es" xmlns:th="http://www.thymeleaf.org">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Luna - Fotos a Video con Ken Burns</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css" rel="stylesheet">
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.5.1/css/all.min.css" rel="stylesheet">
+    <style>
+        :root {
+            --primary: #667eea;
+            --secondary: #764ba2;
+            --dark: #1a1a2e;
+            --light: #f8f9fa;
+        }
+        body {
+            background: var(--light);
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+        .navbar-luna {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            box-shadow: 0 2px 10px rgba(0,0,0,0.1);
+        }
+        .navbar-luna .navbar-brand {
+            color: white;
+            font-weight: 700;
+            font-size: 1.5rem;
+        }
+        .navbar-luna .navbar-brand i {
+            margin-right: 8px;
+        }
+        .navbar-luna .btn-logout {
+            color: white;
+            border: 1px solid rgba(255,255,255,0.5);
+            border-radius: 8px;
+            padding: 6px 15px;
+            transition: all 0.2s;
+        }
+        .navbar-luna .btn-logout:hover {
+            background: rgba(255,255,255,0.2);
+            color: white;
+        }
+        .card {
+            border: none;
+            border-radius: 15px;
+            box-shadow: 0 4px 20px rgba(0,0,0,0.08);
+        }
+        .card-header {
+            background: white;
+            border-bottom: 1px solid #eee;
+            border-radius: 15px 15px 0 0 !important;
+            font-weight: 600;
+            color: var(--dark);
+        }
+        .drop-zone {
+            border: 3px dashed #ccc;
+            border-radius: 15px;
+            padding: 40px 20px;
+            text-align: center;
+            cursor: pointer;
+            transition: all 0.3s;
+            background: #fafafa;
+        }
+        .drop-zone:hover, .drop-zone.dragover {
+            border-color: var(--primary);
+            background: #f0f2ff;
+        }
+        .drop-zone i {
+            font-size: 50px;
+            color: var(--primary);
+            margin-bottom: 15px;
+        }
+        .drop-zone p {
+            color: #666;
+            margin-bottom: 5px;
+        }
+        .drop-zone .btn-upload {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            color: white;
+            border: none;
+            border-radius: 8px;
+            padding: 10px 25px;
+            font-weight: 600;
+            margin-top: 10px;
+            transition: transform 0.2s;
+        }
+        .drop-zone .btn-upload:hover {
+            transform: translateY(-2px);
+            color: white;
+        }
+        .thumbnail-grid {
+            display: flex;
+            flex-wrap: wrap;
+            gap: 10px;
+            margin-top: 15px;
+        }
+        .thumbnail-item {
+            position: relative;
+            width: 100px;
+            height: 100px;
+            border-radius: 10px;
+            overflow: hidden;
+            border: 2px solid #ddd;
+            cursor: grab;
+            transition: all 0.2s;
+            background: #eee;
+        }
+        .thumbnail-item:hover {
+            border-color: var(--primary);
+            transform: scale(1.05);
+        }
+        .thumbnail-item.dragging {
+            opacity: 0.5;
+            border-color: var(--primary);
+        }
+        .thumbnail-item img {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+        .thumbnail-item .remove-btn {
+            position: absolute;
+            top: 3px;
+            right: 3px;
+            background: rgba(255,0,0,0.8);
+            color: white;
+            border: none;
+            border-radius: 50%;
+            width: 22px;
+            height: 22px;
+            font-size: 12px;
+            line-height: 1;
+            cursor: pointer;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            transition: all 0.2s;
+        }
+        .thumbnail-item .remove-btn:hover {
+            background: red;
+            transform: scale(1.1);
+        }
+        .thumbnail-item .order-badge {
+            position: absolute;
+            bottom: 3px;
+            left: 3px;
+            background: rgba(0,0,0,0.7);
+            color: white;
+            border-radius: 5px;
+            padding: 2px 6px;
+            font-size: 11px;
+            font-weight: 600;
+        }
+        .form-label {
+            font-weight: 600;
+            color: var(--dark);
+            font-size: 0.9rem;
+        }
+        .form-control, .form-select {
+            border-radius: 8px;
+            border: 1px solid #ddd;
+        }
+        .form-control:focus, .form-select:focus {
+            border-color: var(--primary);
+            box-shadow: 0 0 0 0.2rem rgba(102,126,234,0.25);
+        }
+        .form-range::-webkit-slider-thumb {
+            background: var(--primary);
+        }
+        .form-range::-moz-range-thumb {
+            background: var(--primary);
+        }
+        .btn-generate {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            color: white;
+            border: none;
+            border-radius: 12px;
+            padding: 15px 30px;
+            font-size: 1.2rem;
+            font-weight: 700;
+            width: 100%;
+            transition: all 0.3s;
+            box-shadow: 0 4px 15px rgba(102,126,234,0.4);
+        }
+        .btn-generate:hover:not(:disabled) {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(102,126,234,0.5);
+            color: white;
+        }
+        .btn-generate:disabled {
+            opacity: 0.6;
+            cursor: not-allowed;
+        }
+        .btn-download {
+            background: #28a745;
+            color: white;
+            border: none;
+            border-radius: 12px;
+            padding: 15px 30px;
+            font-size: 1.2rem;
+            font-weight: 700;
+            width: 100%;
+            transition: all 0.3s;
+            box-shadow: 0 4px 15px rgba(40,167,69,0.4);
+        }
+        .btn-download:hover {
+            transform: translateY(-3px);
+            box-shadow: 0 6px 20px rgba(40,167,69,0.5);
+            color: white;
+        }
+        .btn-clear {
+            background: #dc3545;
+            color: white;
+            border: none;
+            border-radius: 12px;
+            padding: 12px 25px;
+            font-weight: 600;
+            width: 100%;
+            transition: all 0.3s;
+        }
+        .btn-clear:hover {
+            background: #c82333;
+            color: white;
+        }
+        .progress-container {
+            margin-top: 20px;
+            display: none;
+        }
+        .progress {
+            height: 25px;
+            border-radius: 12px;
+            background: #eee;
+        }
+        .progress-bar {
+            background: linear-gradient(135deg, var(--primary) 0%, var(--secondary) 100%);
+            border-radius: 12px;
+            font-weight: 600;
+            transition: width 0.3s;
+        }
+        .status-text {
+            margin-top: 10px;
+            color: #666;
+            font-size: 0.9rem;
+            text-align: center;
+        }
+        .image-counter {
+            font-size: 0.9rem;
+            color: #666;
+            margin-top: 10px;
+        }
+        .image-counter span {
+            font-weight: 700;
+            color: var(--primary);
+        }
+        .section-title {
+            font-size: 1.1rem;
+            font-weight: 700;
+            color: var(--dark);
+            margin-bottom: 15px;
+            display: flex;
+            align-items: center;
+            gap: 8px;
+        }
+        .section-title i {
+            color: var(--primary);
+        }
+        .value-display {
+            font-weight: 600;
+            color: var(--primary);
+        }
+        .alert-error {
+            border-radius: 10px;
+            display: none;
+        }
+        .spinner-overlay {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            background: rgba(0,0,0,0.5);
+            z-index: 9999;
+            display: none;
+            align-items: center;
+            justify-content: center;
+        }
+        .spinner-overlay .spinner-content {
+            background: white;
+            border-radius: 15px;
+            padding: 30px 50px;
+            text-align: center;
+            box-shadow: 0 10px 40px rgba(0,0,0,0.3);
+        }
+        .spinner-overlay .spinner-content i {
+            font-size: 50px;
+            color: var(--primary);
+            margin-bottom: 15px;
+        }
+        .spinner-overlay .spinner-content p {
+            color: #666;
+            margin: 0;
+        }
+    </style>
+</head>
+<body>
+    <!-- Navbar -->
+    <nav class="navbar navbar-expand-lg navbar-luna">
+        <div class="container">
+            <a class="navbar-brand" href="/">
+                <i class="fas fa-moon"></i>Luna
+            </a>
+            <div class="d-flex align-items-center">
+                <span class="text-white me-3 d-none d-md-block">
+                    <i class="fas fa-user me-1"></i>
+                    <span th:text="${#authentication.name}">usuario</span>
+                </span>
+                <form th:action="@{/logout}" method="post" class="mb-0">
+                    <button type="submit" class="btn btn-logout">
+                        <i class="fas fa-sign-out-alt me-1"></i>Cerrar Sesión
+                    </button>
+                </form>
+            </div>
+        </div>
+    </nav>
+
+    <div class="container py-4">
+        <div class="row">
+            <!-- Columna izquierda: Subida de imágenes -->
+            <div class="col-lg-7">
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <i class="fas fa-images me-2"></i>Subir Imágenes
+                    </div>
+                    <div class="card-body">
+                        <div class="drop-zone" id="dropZone">
+                            <i class="fas fa-cloud-upload-alt"></i>
+                            <h5>Arrastra y suelta tus imágenes aquí</h5>
+                            <p>JPG, PNG, BMP o WEBP</p>
+                            <button type="button" class="btn btn-upload" id="btnSelectFiles">
+                                <i class="fas fa-folder-open me-2"></i>Seleccionar Imágenes
+                            </button>
+                            <input type="file" id="fileInput" accept="image/jpeg,image/png,image/bmp,image/webp" multiple hidden>
+                        </div>
+                        <div class="image-counter">
+                            <i class="fas fa-camera me-1"></i>Imágenes subidas: <span id="imageCount">0</span>
+                        </div>
+                        <div class="thumbnail-grid" id="thumbnailGrid"></div>
+                    </div>
+                </div>
+
+                <!-- Panel de configuración -->
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <i class="fas fa-sliders-h me-2"></i>Configuración del Video
+                    </div>
+                    <div class="card-body">
+                        <div class="row">
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="durationPerPhoto">
+                                    <i class="fas fa-clock me-1"></i>Duración por foto: 
+                                    <span class="value-display" id="durationValue">3</span>s
+                                </label>
+                                <input type="range" class="form-range" id="durationPerPhoto" min="1" max="10" value="3" step="1">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="fps">
+                                    <i class="fas fa-tachometer-alt me-1"></i>FPS
+                                </label>
+                                <select class="form-select" id="fps">
+                                    <option value="24">24 FPS</option>
+                                    <option value="30" selected>30 FPS</option>
+                                    <option value="60">60 FPS</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="resolution">
+                                    <i class="fas fa-expand-arrows-alt me-1"></i>Resolución
+                                </label>
+                                <select class="form-select" id="resolution">
+                                    <option value="1920x1080" selected>1920x1080 (Full HD)</option>
+                                    <option value="1280x720">1280x720 (HD)</option>
+                                    <option value="854x480">854x480 (SD)</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="movementType">
+                                    <i class="fas fa-arrows-alt me-1"></i>Tipo de Movimiento
+                                </label>
+                                <select class="form-select" id="movementType">
+                                    <option value="ZOOM_IN" selected>Zoom In</option>
+                                    <option value="ZOOM_OUT">Zoom Out</option>
+                                    <option value="PAN_LEFT">Pan Izquierda</option>
+                                    <option value="PAN_RIGHT">Pan Derecha</option>
+                                    <option value="PAN_UP">Pan Arriba</option>
+                                    <option value="PAN_DOWN">Pan Abajo</option>
+                                    <option value="RANDOM">Aleatorio</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="movementSpeed">
+                                    <i class="fas fa-forward me-1"></i>Velocidad del movimiento: 
+                                    <span class="value-display" id="speedValue">1.0</span>x
+                                </label>
+                                <input type="range" class="form-range" id="movementSpeed" min="0.5" max="3.0" value="1.0" step="0.1">
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="transitionType">
+                                    <i class="fas fa-exchange-alt me-1"></i>Tipo de Transición
+                                </label>
+                                <select class="form-select" id="transitionType">
+                                    <option value="FADE" selected>Fundido (Fade)</option>
+                                    <option value="SLIDE_LEFT">Deslizar Izquierda</option>
+                                    <option value="SLIDE_RIGHT">Deslizar Derecha</option>
+                                    <option value="SLIDE_UP">Deslizar Arriba</option>
+                                    <option value="SLIDE_DOWN">Deslizar Abajo</option>
+                                    <option value="NONE">Sin Transición</option>
+                                </select>
+                            </div>
+                            <div class="col-md-6 mb-3">
+                                <label class="form-label" for="transitionDuration">
+                                    <i class="fas fa-hourglass-half me-1"></i>Duración de transición: 
+                                    <span class="value-display" id="transitionValue">1.0</span>s
+                                </label>
+                                <input type="range" class="form-range" id="transitionDuration" min="0.5" max="3.0" value="1.0" step="0.1">
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Columna derecha: Acciones -->
+            <div class="col-lg-5">
+                <div class="card mb-4">
+                    <div class="card-header">
+                        <i class="fas fa-play-circle me-2"></i>Generar Video
+                    </div>
+                    <div class="card-body">
+                        <div class="alert alert-danger alert-error" id="errorAlert">
+                            <i class="fas fa-exclamation-triangle me-2"></i><span id="errorMessage"></span>
+                        </div>
+
+                        <button type="button" class="btn btn-generate mb-3" id="btnGenerate">
+                            <i class="fas fa-film me-2"></i>GENERAR VIDEO
+                        </button>
+
+                        <!-- Barra de progreso -->
+                        <div class="progress-container" id="progressContainer">
+                            <div class="progress">
+                                <div class="progress-bar" id="progressBar" role="progressbar" style="width: 0%">0%</div>
+                            </div>
+                            <div class="status-text" id="statusText">Preparando...</div>
+                        </div>
+
+                        <!-- Botón de descarga -->
+                        <button type="button" class="btn btn-download mb-3" id="btnDownload" style="display: none;">
+                            <i class="fas fa-download me-2"></i>DESCARGAR VIDEO
+                        </button>
+
+                        <button type="button" class="btn btn-clear" id="btnClear">
+                            <i class="fas fa-trash-alt me-2"></i>LIMPIAR TODO
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Información -->
+                <div class="card">
+                    <div class="card-header">
+                        <i class="fas fa-info-circle me-2"></i>Consejos
+                    </div>
+                    <div class="card-body">
+                        <ul class="list-unstyled mb-0">
+                            <li class="mb-2">
+                                <i class="fas fa-check-circle text-success me-2"></i>
+                                Usa imágenes de alta resolución para mejores resultados
+                            </li>
+                            <li class="mb-2">
+                                <i class="fas fa-check-circle text-success me-2"></i>
+                                Arrastra las miniaturas para cambiar el orden de las fotos
+                            </li>
+                            <li class="mb-2">
+                                <i class="fas fa-check-circle text-success me-2"></i>
+                                El efecto Ken Burns añade movimiento cinematográfico a tus fotos
+                            </li>
+                            <li>
+                                <i class="fas fa-check-circle text-success me-2"></i>
+                                Prueba con el movimiento "Aleatorio" para variedad
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Spinner overlay -->
+    <div class="spinner-overlay" id="spinnerOverlay">
+        <div class="spinner-content">
+            <i class="fas fa-spinner fa-spin"></i>
+            <h5>Generando video...</h5>
+            <p>Esto puede tomar unos momentos</p>
+        </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/js/bootstrap.bundle.min.js"></script>
+    <script>
+        // ====== Estado de la aplicación ======
+        let images = []; // Array de {file, url, name}
+        let isGenerating = false;
+        let pollInterval = null;
+        let videoFilename = '';
+
+        // ====== Elementos DOM ======
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const btnSelectFiles = document.getElementById('btnSelectFiles');
+        const thumbnailGrid = document.getElementById('thumbnailGrid');
+        const imageCount = document.getElementById('imageCount');
+        const btnGenerate = document.getElementById('btnGenerate');
+        const btnDownload = document.getElementById('btnDownload');
+        const btnClear = document.getElementById('btnClear');
+        const progressContainer = document.getElementById('progressContainer');
+        const progressBar = document.getElementById('progressBar');
+        const statusText = document.getElementById('statusText');
+        const errorAlert = document.getElementById('errorAlert');
+        const errorMessage = document.getElementById('errorMessage');
+        const spinnerOverlay = document.getElementById('spinnerOverlay');
+
+        // ====== Configuración ======
+        const durationPerPhoto = document.getElementById('durationPerPhoto');
+        const fps = document.getElementById('fps');
+        const resolution = document.getElementById('resolution');
+        const movementType = document.getElementById('movementType');
+        const movementSpeed = document.getElementById('movementSpeed');
+        const transitionType = document.getElementById('transitionType');
+        const transitionDuration = document.getElementById('transitionDuration');
+
+        // ====== Actualizar valores de sliders ======
+        durationPerPhoto.addEventListener('input', () => {
+            document.getElementById('durationValue').textContent = durationPerPhoto.value;
+        });
+        movementSpeed.addEventListener('input', () => {
+            document.getElementById('speedValue').textContent = parseFloat(movementSpeed.value).toFixed(1);
+        });
+        transitionDuration.addEventListener('input', () => {
+            document.getElementById('transitionValue').textContent = parseFloat(transitionDuration.value).toFixed(1);
+        });
+
+        // ====== Drag & Drop ======
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('dragover');
+        });
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('dragover');
+        });
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            const files = Array.from(e.dataTransfer.files);
+            addImages(files);
+        });
+        dropZone.addEventListener('click', () => {
+            fileInput.click();
+        });
+        btnSelectFiles.addEventListener('click', (e) => {
+            e.stopPropagation();
+            fileInput.click();
+        });
+        fileInput.addEventListener('change', (e) => {
+            const files = Array.from(e.target.files);
+            addImages(files);
+            fileInput.value = '';
+        });
+
+        // ====== Agregar imágenes ======
+        function addImages(files) {
+            const validTypes = ['image/jpeg', 'image/png', 'image/bmp', 'image/webp'];
+            let added = 0;
+            files.forEach(file => {
+                if (validTypes.includes(file.type) || /\.(jpg|jpeg|png|bmp|webp)$/i.test(file.name)) {
+                    const url = URL.createObjectURL(file);
+                    images.push({ file, url, name: file.name });
+                    added++;
+                }
+            });
+            if (added > 0) {
+                renderThumbnails();
+                hideError();
+            } else {
+                showError('Formato de imagen no válido. Use JPG, PNG, BMP o WEBP.');
+            }
+        }
+
+        // ====== Renderizar miniaturas ======
+        function renderThumbnails() {
+            thumbnailGrid.innerHTML = '';
+            images.forEach((img, index) => {
+                const item = document.createElement('div');
+                item.className = 'thumbnail-item';
+                item.draggable = true;
+                item.dataset.index = index;
+
+                const imgEl = document.createElement('img');
+                imgEl.src = img.url;
+                imgEl.alt = img.name;
+
+                const removeBtn = document.createElement('button');
+                removeBtn.className = 'remove-btn';
+                removeBtn.innerHTML = '&times;';
+                removeBtn.title = 'Eliminar imagen';
+                removeBtn.addEventListener('click', (e) => {
+                    e.stopPropagation();
+                    removeImage(index);
+                });
+
+                const orderBadge = document.createElement('span');
+                orderBadge.className = 'order-badge';
+                orderBadge.textContent = index + 1;
+
+                item.appendChild(imgEl);
+                item.appendChild(removeBtn);
+                item.appendChild(orderBadge);
+
+                // Drag & drop para reordenar
+                item.addEventListener('dragstart', (e) => {
+                    e.dataTransfer.setData('text/plain', index.toString());
+                    item.classList.add('dragging');
+                });
+                item.addEventListener('dragend', () => {
+                    item.classList.remove('dragging');
+                });
+                item.addEventListener('dragover', (e) => {
+                    e.preventDefault();
+                });
+                item.addEventListener('drop', (e) => {
+                    e.preventDefault();
+                    const fromIndex = parseInt(e.dataTransfer.getData('text/plain'));
+                    const toIndex = index;
+                    if (fromIndex !== toIndex) {
+                        reorderImages(fromIndex, toIndex);
+                    }
+                });
+
+                thumbnailGrid.appendChild(item);
+            });
+            imageCount.textContent = images.length;
+        }
+
+        // ====== Eliminar imagen ======
+        function removeImage(index) {
+            if (isGenerating) return;
+            URL.revokeObjectURL(images[index].url);
+            images.splice(index, 1);
+            renderThumbnails();
+        }
+
+        // ====== Reordenar imágenes ======
+        function reorderImages(fromIndex, toIndex) {
+            const [moved] = images.splice(fromIndex, 1);
+            images.splice(toIndex, 0, moved);
+            renderThumbnails();
+        }
+
+        // ====== Mostrar/ocultar errores ======
+        function showError(msg) {
+            errorMessage.textContent = msg;
+            errorAlert.style.display = 'block';
+        }
+        function hideError() {
+            errorAlert.style.display = 'none';
+        }
+
+        // ====== Generar video ======
+        btnGenerate.addEventListener('click', async () => {
+            if (isGenerating) return;
+            if (images.length === 0) {
+                showError('Debe subir al menos una imagen para generar el video.');
+                return;
+            }
+
+            hideError();
+            isGenerating = true;
+            btnGenerate.disabled = true;
+            btnClear.disabled = true;
+            btnDownload.style.display = 'none';
+            progressContainer.style.display = 'block';
+            progressBar.style.width = '0%';
+            progressBar.textContent = '0%';
+            statusText.textContent = 'Subiendo imágenes...';
+            videoFilename = '';
+
+            const formData = new FormData();
+            images.forEach(img => {
+                formData.append('images', img.file, img.name);
+            });
+            formData.append('durationPerPhoto', durationPerPhoto.value);
+            formData.append('fps', fps.value);
+            formData.append('resolution', resolution.value);
+            formData.append('movementType', movementType.value);
+            formData.append('movementSpeed', movementSpeed.value);
+            formData.append('transitionType', transitionType.value);
+            formData.append('transitionDuration', transitionDuration.value);
+
+            try {
+                const response = await fetch('/api/generate', {
+                    method: 'POST',
+                    body: formData
+                });
+                const data = await response.json();
+
+                if (!data.success) {
+                    throw new Error(data.error || 'Error al iniciar la generación');
+                }
+
+                // Iniciar polling de progreso
+                startProgressPolling();
+            } catch (error) {
+                isGenerating = false;
+                btnGenerate.disabled = false;
+                btnClear.disabled = false;
+                progressContainer.style.display = 'none';
+                showError(error.message || 'Error al generar el video');
+            }
+        });
+
+        // ====== Polling de progreso ======
+        function startProgressPolling() {
+            if (pollInterval) clearInterval(pollInterval);
+            pollInterval = setInterval(async () => {
+                try {
+                    const response = await fetch('/api/progress');
+                    const data = await response.json();
+
+                    if (data.success) {
+                        progressBar.style.width = data.progress + '%';
+                        progressBar.textContent = data.progress + '%';
+                        statusText.textContent = data.status || 'Procesando...';
+
+                        if (data.completed) {
+                            clearInterval(pollInterval);
+                            pollInterval = null;
+                            isGenerating = false;
+                            btnGenerate.disabled = false;
+                            btnClear.disabled = false;
+                            videoFilename = data.videoFilename;
+                            btnDownload.style.display = 'block';
+                            statusText.textContent = '¡Video generado exitosamente!';
+                        } else if (data.failed) {
+                            clearInterval(pollInterval);
+                            pollInterval = null;
+                            isGenerating = false;
+                            btnGenerate.disabled = false;
+                            btnClear.disabled = false;
+                            progressContainer.style.display = 'none';
+                            showError(data.error || 'Error al generar el video');
+                        }
+                    }
+                } catch (error) {
+                    // Ignorar errores de polling, reintentar
+                }
+            }, 1000);
+        }
+
+        // ====== Descargar video ======
+        btnDownload.addEventListener('click', () => {
+            if (videoFilename) {
+                window.location.href = '/api/download/' + videoFilename;
+            }
+        });
+
+        // ====== Limpiar todo ======
+        btnClear.addEventListener('click', async () => {
+            if (isGenerating) return;
+
+            // Limpiar imágenes
+            images.forEach(img => URL.revokeObjectURL(img.url));
+            images = [];
+            renderThumbnails();
+
+            // Limpiar UI
+            progressContainer.style.display = 'none';
+            progressBar.style.width = '0%';
+            progressBar.textContent = '0%';
+            statusText.textContent = '';
+            btnDownload.style.display = 'none';
+            videoFilename = '';
+            hideError();
+
+            // Limpiar en el servidor
+            try {
+                await fetch('/api/cleanup', { method: 'POST' });
+            } catch (e) {
+                // Ignorar
+            }
+        });
+
+        // ====== Prevenir navegación con drag & drop fuera de la zona ======
+        document.addEventListener('dragover', (e) => e.preventDefault());
+        document.addEventListener('drop', (e) => e.preventDefault());
+    </script>
+</body>
+</html>
