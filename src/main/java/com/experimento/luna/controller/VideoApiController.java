@@ -18,7 +18,6 @@ import java.nio.file.Paths;
 import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.CompletableFuture;
 
 @RestController
 @RequestMapping("/api")
@@ -44,6 +43,8 @@ public class VideoApiController {
             @RequestParam("transitionType") String transitionType,
             @RequestParam("transitionDuration") double transitionDuration,
             @RequestParam(value = "instructions", required = false) String instructions,
+            @RequestParam(value = "audio", required = false) MultipartFile audio,
+            @RequestParam(value = "subtitleText", required = false) List<String> subtitleTexts,
             HttpSession session) {
 
         String sessionId = session.getId();
@@ -73,7 +74,13 @@ public class VideoApiController {
             // El procesamiento es asíncrono y los temporales multipart se borran al
             // terminar la petición, así que hay que perseguir los bytes antes.
             List<File> storedImages = videoGenerationService.storeUploadedImages(imageList, sessionId);
-            videoGenerationService.generateVideo(storedImages, config, sessionId);
+
+            File storedAudio = null;
+            if (audio != null && !audio.isEmpty()) {
+                storedAudio = videoGenerationService.storeUploadedAudio(audio, sessionId);
+            }
+
+            videoGenerationService.startGeneration(storedImages, config, sessionId, storedAudio, subtitleTexts);
             return ResponseEntity.ok(Map.of(
                     "success", true,
                     "message", "Generación de video iniciada",
