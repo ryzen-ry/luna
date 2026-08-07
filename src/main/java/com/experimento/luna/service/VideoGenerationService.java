@@ -6,7 +6,9 @@ import com.experimento.luna.ai.PromptDirectives;
 import com.experimento.luna.ai.PromptEngine;
 import com.experimento.luna.model.MovementType;
 import com.experimento.luna.model.TransitionType;
+import org.bytedeco.javacv.FFmpegFrameGrabber;
 import org.bytedeco.javacv.FFmpegFrameRecorder;
+import org.bytedeco.javacv.Frame;
 import org.bytedeco.javacv.OpenCVFrameConverter;
 import org.bytedeco.javacpp.DoublePointer;
 import org.bytedeco.opencv.opencv_core.Mat;
@@ -15,18 +17,29 @@ import org.bytedeco.opencv.opencv_core.Size;
 import org.bytedeco.opencv.opencv_imgproc.CLAHE;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
-import org.springframework.scheduling.annotation.Async;
 import org.springframework.stereotype.Service;
 import org.springframework.web.multipart.MultipartFile;
 
+import java.awt.Color;
+import java.awt.Font;
+import java.awt.FontMetrics;
+import java.awt.Graphics2D;
+import java.awt.RenderingHints;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.nio.Buffer;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
+import java.nio.FloatBuffer;
+import java.nio.ShortBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.UUID;
-import java.util.concurrent.CompletableFuture;
 
 import static org.bytedeco.opencv.global.opencv_core.addWeighted;
 import static org.bytedeco.opencv.global.opencv_imgcodecs.imdecode;
@@ -48,6 +61,10 @@ public class VideoGenerationService {
     private final AIMovementAdvisor movementAdvisor;
     private final PromptEngine promptEngine;
     private final String uploadDir;
+    // Pool propio de generación. Usamos nuestro propio hilo en vez de depender de la
+    // proxy de @Async de Spring, que en algunos entornos no llega a ejecutar la tarea
+    // y dejaba el video "colgado" en 0% sin avance ni error.
+    private final java.util.concurrent.ExecutorService videoExecutor;
 
     public VideoGenerationService(VideoProgressService progressService,
                                   AIMovementAdvisor movementAdvisor,
@@ -58,6 +75,30 @@ public class VideoGenerationService {
         this.promptEngine = promptEngine;
         this.uploadDir = env.getProperty("luna.video.upload-dir",
                 System.getProperty("java.io.tmpdir") + "/luna-videos");
+        this.videoExecutor = java.util.concurrent.Executors.newFixedThreadPool(2);
+    }
+
+    @jakarta.annotation.PreDestroy
+    public void shutdown() {
+        videoExecutor.shutdownNow();
+    }
+
+    /**
+     * Lanza la generación del video de forma asíncrona en el pool interno del servicio.
+     * Devuelve de inmediato; el progreso se consulta vía /api/progress.
+     */
+    public void startGeneration(List<File> images, VideoConfigDTO config, String sessionId,
+                                File audioFile, List<String> subtitleTexts) {
+        videoExecutor.submit(() -> {
+            try {
+                generateVideo(images, config, sessionId, audioFile, subtitleTexts);
+            } catch (Throwable t) {
+                // Nunca dejar la sesión "colgada": cualquier error se refleja en el progreso.
+                log.error("Error fatal iniciando generación de video", t);
+                progressService.markFailed(sessionId,
+                        t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+            }
+        });
     }
 
     /**
@@ -83,6 +124,33 @@ public class VideoGenerationService {
         return stored;
     }
 
+    /**
+     * Guarda un archivo de audio subido en el directorio de staging de la sesión.
+     */
+    public File storeUploadedAudio(MultipartFile audio, String sessionId) throws Exception {
+        if (audio == null || audio.isEmpty() || !isValidAudio(audio)) {
+            throw new IllegalArgumentException("El archivo de audio no es válido");
+        }
+        Path stagingDir = Paths.get(uploadDir, "staging", sessionId);
+        Files.createDirectories(stagingDir);
+        String name = "audio_" + UUID.randomUUID().toString().substring(0, 8) + "_"
+                + sanitizeFilename(audio.getOriginalFilename());
+        Path dest = stagingDir.resolve(name);
+        audio.transferTo(dest);
+        return dest.toFile();
+    }
+
+    private boolean isValidAudio(MultipartFile audio) {
+        String contentType = audio.getContentType() != null ? audio.getContentType() : "";
+        String filename = audio.getOriginalFilename() != null ? audio.getOriginalFilename().toLowerCase() : "";
+        return contentType.startsWith("audio/")
+                || contentType.equals("video/mp4")
+                || filename.endsWith(".mp3") || filename.endsWith(".wav")
+                || filename.endsWith(".m4a") || filename.endsWith(".aac")
+                || filename.endsWith(".ogg") || filename.endsWith(".flac")
+                || filename.endsWith(".wma") || filename.endsWith(".mp4");
+    }
+
     private String sanitizeFilename(String name) {
         if (name == null || name.isBlank()) {
             return "foto.jpg";
@@ -93,10 +161,11 @@ public class VideoGenerationService {
     /**
      * Genera un video con efecto Ken Burns a partir de una lista de imágenes.
      */
-    @Async
-    public CompletableFuture<String> generateVideo(List<File> images,
-                                                   VideoConfigDTO config,
-                                                   String sessionId) throws Exception {
+    public String generateVideo(List<File> images,
+                                VideoConfigDTO config,
+                                String sessionId,
+                                File audioFile,
+                                List<String> subtitleTexts) throws Exception {
         try {
             // 1. Validar imágenes
             if (images == null || images.isEmpty()) {
@@ -149,6 +218,15 @@ public class VideoGenerationService {
                 }
             }
             progressService.update(sessionId, 8, "Imágenes cargadas. Iniciando codificación...");
+
+            // Mapar el texto de subtítulo de cada foto (según el subido original)
+            String[] photoSubtitleTexts = new String[photoMats.size()];
+            for (int p = 0; p < photoMats.size(); p++) {
+                int orig = originalIndex.get(p);
+                String txt = (subtitleTexts != null && orig < subtitleTexts.size())
+                        ? subtitleTexts.get(orig) : null;
+                photoSubtitleTexts[p] = (txt != null) ? txt.trim() : null;
+            }
 
             // Movimiento base (puede venir del prompt o de la configuración)
             MovementType configuredMovement = MovementType.fromString(config.getMovementType());
@@ -204,7 +282,27 @@ public class VideoGenerationService {
                 }
             }
 
-            try (FFmpegFrameRecorder recorder = createRecorder(videoPath, outputWidth, outputHeight, fps)) {
+            // Si hay audio, la duración total del video se ajusta a la del audio.
+            AudioData audioData = null;
+            long[] audioCursor = {0L};
+            if (audioFile != null && audioFile.exists()) {
+                progressService.update(sessionId, 9, "Leyendo archivo de audio...");
+                audioData = readAudio(audioFile);
+                durationPerPhotoMsArray = computeDurationsFromAudio(audioData, photoMats.size(),
+                        hasTransition, transitionDurationMs);
+                log.info("Audio cargado: {} canales, {} Hz, duración {} s",
+                        audioData.channels, audioData.sampleRate, audioData.durationSeconds());
+            }
+
+            FFmpegFrameRecorder recorder = createRecorder(videoPath, outputWidth, outputHeight, fps, audioData);
+            // Barras de subtítulo pre-renderizadas por foto.
+            Mat[] subtitleBars = new Mat[photoMats.size()];
+            for (int p = 0; p < photoMats.size(); p++) {
+                subtitleBars[p] = (photoSubtitleTexts[p] != null && !photoSubtitleTexts[p].isEmpty())
+                        ? renderSubtitleBar(photoSubtitleTexts[p], outputWidth, outputHeight)
+                        : null;
+            }
+            try {
                 recorder.start();
                 log.info("Recorder iniciado para: {}", videoPath);
 
@@ -281,12 +379,26 @@ public class VideoGenerationService {
                             outputFrame = kenBurnsFrame;
                         }
 
+                        // Mostrar el subtítulo de la foto actual dentro de su segmento
+                        if (subtitleBars[photoIndex] != null) {
+                            long fadeInFrames = Math.max(1, Math.round(fps * 0.25));
+                            double fade = Math.min(1.0, frameIdx / (double) fadeInFrames);
+                            overlaySubtitle(outputFrame, subtitleBars[photoIndex], 0.65 * fade);
+                        }
+
+                        // Escribir pista de audio sincronizada con el fotograma actual
+                        if (audioData != null) {
+                            recordAudioForFrame(recorder, audioData, frameCounter, totalFrames, audioCursor);
+                        }
+
                         // Escribir fotograma
                         org.bytedeco.javacv.Frame frame = FRAME_CONVERTER.convert(outputFrame);
                         recorder.record(frame);
 
+                        if (outputFrame != kenBurnsFrame) {
+                            kenBurnsFrame.release();
+                        }
                         outputFrame.release();
-                        kenBurnsFrame.release();
 
                         frameCounter++;
                         // Actualizar progreso: 8% - 95%
@@ -298,11 +410,21 @@ public class VideoGenerationService {
                     enhancedPhoto.release();
                 }
 
-                // 5. Finalizar codificación
+                // 5. Finalizar codificación: escribir el audio restante
+                if (audioData != null) {
+                    flushRemainingAudio(recorder, audioData, totalFrames, audioCursor);
+                }
                 progressService.update(sessionId, 97, "Codificando video final...");
                 recorder.stop();
                 recorder.release();
                 log.info("Video generado: {}", videoPath);
+            } finally {
+                // Liberar las barras de subtítulos pre-renderizadas
+                for (Mat bar : subtitleBars) {
+                    if (bar != null) {
+                        bar.release();
+                    }
+                }
             }
 
             // 6. Liberar memoria de las fotos
@@ -310,28 +432,43 @@ public class VideoGenerationService {
                 mat.release();
             }
             cleanupStaging(images);
+            if (audioFile != null) {
+                try {
+                    Files.deleteIfExists(audioFile.toPath());
+                } catch (Exception e) {
+                    log.warn("No se pudo eliminar audio de staging: {}", audioFile, e);
+                }
+            }
 
             progressService.markCompleted(sessionId, videoFilename);
-            return CompletableFuture.completedFuture(videoFilename);
+            return videoFilename;
 
-        } catch (Exception e) {
+        } catch (Throwable e) {
             log.error("Error generando video", e);
             progressService.markFailed(sessionId, e.getMessage() != null ? e.getMessage() : "Error desconocido");
-            throw e;
+            return null;
         }
     }
 
     /**
      * Crea el FFmpegFrameRecorder configurado con H.264.
      */
-    private FFmpegFrameRecorder createRecorder(String path, int width, int height, int fps) {
+    private FFmpegFrameRecorder createRecorder(String path, int width, int height, int fps, AudioData audioData) {
         FFmpegFrameRecorder recorder = new FFmpegFrameRecorder(path, width, height);
         recorder.setVideoCodec(org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_H264);
         recorder.setFormat("mp4");
         recorder.setFrameRate(fps);
-        recorder.setVideoQuality(0);
-        recorder.setVideoBitrate(8_000_000); // 8 Mbps para buena calidad
+        // NO usar setVideoQuality(): en libx264 el valor calidad 0 == CRF 0 == LOSSless,
+        // que dispara el uso de memoria y CPU del encoder hasta agotar la RAM (avcodec -12).
+        // Aquí se usa un modo por BITRATE fijo, mucho más ligero en memoria.
+        recorder.setVideoBitrate(6_000_000); // 6 Mbps, buena calidad y bajo consumo de memoria
         recorder.setPixelFormat(org.bytedeco.ffmpeg.global.avutil.AV_PIX_FMT_YUV420P);
+        if (audioData != null) {
+            recorder.setAudioCodec(org.bytedeco.ffmpeg.global.avcodec.AV_CODEC_ID_AAC);
+            recorder.setSampleRate(audioData.sampleRate);
+            recorder.setAudioChannels(audioData.channels);
+            recorder.setAudioBitrate(128_000); // 128 kbps AAC
+        }
         return recorder;
     }
 
@@ -700,5 +837,274 @@ public class VideoGenerationService {
      */
     public String getUploadDir() {
         return uploadDir;
+    }
+
+    // =========================================================================
+    //  AUDIO
+    // =========================================================================
+
+    /** Datos de PCM decodificados del archivo de audio (16-bit, interleaved). */
+    private static class AudioData {
+        final short[] pcm;
+        final int sampleRate;
+        final int channels;
+
+        AudioData(short[] pcm, int sampleRate, int channels) {
+            this.pcm = pcm;
+            this.sampleRate = sampleRate > 0 ? sampleRate : 44100;
+            this.channels = channels > 0 ? channels : 2;
+        }
+
+        long durationSeconds() {
+            return pcm.length / (long) channels / this.sampleRate;
+        }
+    }
+
+    /**
+     * Lee un archivo de audio y lo decodifica todo a PCM de 16 bits interleaved.
+     */
+    private AudioData readAudio(File file) throws Exception {
+        FFmpegFrameGrabber grabber = new FFmpegFrameGrabber(file);
+        grabber.start();
+        int channels = Math.max(1, grabber.getAudioChannels());
+        int sampleRate = grabber.getSampleRate();
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        Frame f;
+        try {
+            while ((f = grabber.grabSamples()) != null && f.samples != null) {
+                Buffer[] buffers = f.samples;
+                if (buffers.length == 0) {
+                    continue;
+                }
+                int n = Integer.MAX_VALUE;
+                for (Buffer b : buffers) {
+                    n = Math.min(n, b.remaining());
+                }
+                if (n <= 0) {
+                    continue;
+                }
+                if (buffers.length >= channels && buffers.length > 1) {
+                    // Formato planar: cada buffer es un canal
+                    for (int s = 0; s < n; s++) {
+                        for (int c = 0; c < channels; c++) {
+                            appendSample(out, buffers[c], s);
+                        }
+                    }
+                } else {
+                    // Formato interleaved: un solo buffer con todos los canales
+                    Buffer b = buffers[0];
+                    int total = Math.min(n * channels, b.remaining());
+                    for (int s = 0; s < total; s++) {
+                        appendSample(out, b, s);
+                    }
+                }
+            }
+        } finally {
+            try {
+                grabber.stop();
+            } catch (Exception ignored) {
+            }
+            grabber.release();
+        }
+        byte[] bytes = out.toByteArray();
+        short[] pcm = new short[bytes.length / 2];
+        ByteBuffer bb = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN);
+        bb.asShortBuffer().get(pcm);
+        return new AudioData(pcm, sampleRate, channels);
+    }
+
+    private void appendSample(ByteArrayOutputStream out, Buffer b, int index) {
+        if (b instanceof ShortBuffer) {
+            byte[] s = shortToBytes(((ShortBuffer) b).get(b.position() + index));
+            out.write(s, 0, 2);
+        } else if (b instanceof FloatBuffer) {
+            float val = ((FloatBuffer) b).get(b.position() + index);
+            int clipped = Math.max(-32768, Math.min(32767, Math.round(val * 32767f)));
+            byte[] s = shortToBytes((short) clipped);
+            out.write(s, 0, 2);
+        }
+    }
+
+    private byte[] shortToBytes(short v) {
+        // little endian
+        return new byte[]{(byte) (v & 0xFF), (byte) ((v >> 8) & 0xFF)};
+    }
+
+    /**
+     * Distribuye la duración total del audio entre las fotos, descontando las transiciones.
+     */
+    private int[] computeDurationsFromAudio(AudioData audioData, int numPhotos,
+                                            boolean[] hasTransition, double transitionDurationMs) {
+        long totalMs = audioData.pcm.length * 1000L / audioData.channels / audioData.sampleRate;
+        int numTransitions = 0;
+        for (int i = 0; i < numPhotos - 1; i++) {
+            if (hasTransition[i]) {
+                numTransitions++;
+            }
+        }
+        long usable = totalMs - (long) (numTransitions * transitionDurationMs);
+        if (usable < 1000) {
+            usable = Math.max(1000, totalMs / 2);
+        }
+        long perPhoto = Math.max(500, usable / numPhotos);
+        int[] arr = new int[numPhotos];
+        Arrays.fill(arr, (int) perPhoto);
+        long assigned = perPhoto * numPhotos + (long) (numTransitions * transitionDurationMs);
+        long remainder = totalMs - assigned;
+        arr[numPhotos - 1] = (int) Math.max(500, arr[numPhotos - 1] + remainder);
+        return arr;
+    }
+
+    /**
+     * Escribe los tramos de audio correspondientes al fotograma de video actual.
+     * Reparte las muestras de audio de manera proporcional entre los fotogramas,
+     * manteniendo el audio y el video sincronizados.
+     */
+    private void recordAudioForFrame(FFmpegFrameRecorder recorder, AudioData audio,
+                                     long frameIndex, long totalFrames, long[] cursor) throws Exception {
+        long target = (long) ((frameIndex + 1) * (long) audio.pcm.length / (double) totalFrames);
+        target = Math.min(target, audio.pcm.length);
+        int CHUNK = 8192;
+        while (cursor[0] < target) {
+            int len = (int) Math.min(target - cursor[0], CHUNK);
+            // El tamaño de cada trama debe ser múltiplo del número de canales
+            int align = audio.channels;
+            len -= len % align;
+            if (len < align) {
+                break;
+            }
+            Frame af = new Frame();
+            ShortBuffer sb = ShortBuffer.wrap(audio.pcm, (int) cursor[0], len);
+            af.samples = new Buffer[]{sb};
+            af.sampleRate = audio.sampleRate;
+            af.audioChannels = audio.channels;
+            recorder.record(af);
+            cursor[0] += len;
+        }
+    }
+
+    /**
+     * Escribe cualquier muestra de audio que haya quedado sin enviar al recorder.
+     */
+    private void flushRemainingAudio(FFmpegFrameRecorder recorder, AudioData audio,
+                                     long totalFrames, long[] cursor) throws Exception {
+        if (audio.pcm.length <= 0) {
+            return;
+        }
+        int align = audio.channels;
+        while (cursor[0] + align <= audio.pcm.length) {
+            int remaining = (int) (audio.pcm.length - cursor[0]);
+            int len = Math.min(remaining - (remaining % align), 8192);
+            if (len < align) {
+                break;
+            }
+            Frame af = new Frame();
+            ShortBuffer sb = ShortBuffer.wrap(audio.pcm, (int) cursor[0], len);
+            af.samples = new Buffer[]{sb};
+            af.sampleRate = audio.sampleRate;
+            af.audioChannels = audio.channels;
+            recorder.record(af);
+            cursor[0] += len;
+        }
+    }
+
+    // =========================================================================
+    //  SUBTÍTULOS
+    // =========================================================================
+
+    /**
+     * Superpone el recuadro del subtítulo (texto + fondo) sobre el fotograma.
+     */
+    private void overlaySubtitle(Mat frame, Mat bar, double strength) {
+        if (bar.cols() > frame.cols() || bar.rows() > frame.rows()) {
+            return;
+        }
+        int x = (frame.cols() - bar.cols()) / 2;
+        int y = frame.rows() - bar.rows() - (int) (frame.rows() * 0.07);
+        if (y < 0) {
+            y = 0;
+        }
+        Mat roi = frame.rowRange(y, y + bar.rows()).colRange(x, x + bar.cols());
+        addWeighted(roi, 1.0 - strength, bar, strength, 0.0, roi);
+        roi.release();
+    }
+
+    /**
+     * Renderiza el texto del subtítulo en una imagen BGR (fondo oscuro redondeado
+     * y texto blanco) usando Java2D. Soporta acentos y emojis de fuentes del sistema.
+     */
+    private Mat renderSubtitleBar(String text, int videoWidth, int videoHeight) {
+        int fontSize = Math.max(22, (int) (videoHeight * 0.04));
+        Font font = new Font(Font.SANS_SERIF, Font.BOLD, fontSize);
+        int maxWidth = (int) (videoWidth * 0.85);
+
+        // Medir y partir en líneas
+        BufferedImage measureImg = new BufferedImage(1, 1, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D mg = measureImg.createGraphics();
+        mg.setFont(font);
+        FontMetrics fm = mg.getFontMetrics();
+        int padX = (int) (fontSize * 0.9);
+        int padY = (int) (fontSize * 0.55);
+        List<String> lines = new ArrayList<>();
+        StringBuilder cur = new StringBuilder();
+        for (String word : text.split("\\s+")) {
+            String trial = cur.length() == 0 ? word : cur + " " + word;
+            if (fm.stringWidth(trial) > maxWidth - padX * 2 && cur.length() > 0) {
+                lines.add(cur.toString());
+                cur = new StringBuilder(word);
+            } else {
+                cur = new StringBuilder(trial);
+            }
+        }
+        if (cur.length() > 0) {
+            lines.add(cur.toString());
+        }
+        int lineHeight = fm.getHeight();
+        int bgW = 0;
+        for (String l : lines) {
+            bgW = Math.max(bgW, fm.stringWidth(l));
+        }
+        bgW += padX * 2;
+        int bgH = lines.size() * lineHeight + padY * 2;
+        mg.dispose();
+
+        // Dibujar sobre una imagen ARGB
+        BufferedImage img = new BufferedImage(bgW, bgH, BufferedImage.TYPE_INT_ARGB);
+        Graphics2D g = img.createGraphics();
+        g.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
+        g.setRenderingHint(RenderingHints.KEY_TEXT_ANTIALIASING, RenderingHints.VALUE_TEXT_ANTIALIAS_ON);
+        g.setFont(font);
+        g.setColor(new Color(0, 0, 0, 230));
+        g.fillRoundRect(0, 0, bgW, bgH, Math.max(12, fontSize), Math.max(12, fontSize));
+        g.setColor(Color.WHITE);
+        int y = padY + fm.getAscent();
+        for (String l : lines) {
+            int x = (bgW - fm.stringWidth(l)) / 2;
+            g.drawString(l, x, y);
+            y += lineHeight;
+        }
+        g.dispose();
+        return bufferedImageToBGRMat(img);
+    }
+
+    /**
+     * Convierte un BufferedImage ARGB a un Mat BGR de 3 canales (ignora el alpha).
+     */
+    private Mat bufferedImageToBGRMat(BufferedImage img) {
+        int w = img.getWidth();
+        int h = img.getHeight();
+        Mat mat = new Mat(h, w, org.bytedeco.opencv.global.opencv_core.CV_8UC3);
+        byte[] data = new byte[w * h * 3];
+        for (int yy = 0; yy < h; yy++) {
+            for (int xx = 0; xx < w; xx++) {
+                int rgb = img.getRGB(xx, yy);
+                int idx = (yy * w + xx) * 3;
+                data[idx] = (byte) (rgb & 0xFF);           // B
+                data[idx + 1] = (byte) ((rgb >> 8) & 0xFF); // G
+                data[idx + 2] = (byte) ((rgb >> 16) & 0xFF); // R
+            }
+        }
+        mat.data().put(data);
+        return mat;
     }
 }
